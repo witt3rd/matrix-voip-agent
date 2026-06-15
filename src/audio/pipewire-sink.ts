@@ -21,6 +21,7 @@ export class PipeWireSink {
 
     this.proc = spawn("pw-play", [
       `--target=${this.target}`,
+      "--raw",
       "--format=s16",
       "--rate=48000",
       "--channels=1",

@@ -132,6 +132,7 @@ export class WhisperLocalSTT extends EventEmitter {
   private startCapture(): void {
     this.pwRecord = spawn("pw-record", [
       `--target=${this.pipewireSource}`,
+      "--raw",
       "--format=s16",
       `--rate=${this.sampleRate}`,
       "--channels=1",

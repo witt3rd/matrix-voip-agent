@@ -71,6 +71,7 @@ export class OmniVoicePipeline {
     const { spawn } = childProcess;
     this.recorder = spawn("pw-record", [
       `--target=${this.config.pipewire.sttCapture}`,
+      "--raw",
       "--format=s16", `--rate=${this.CAPTURE_RATE}`, "--channels=1",
       "--latency=30ms", "-",
     ], { stdio: ["ignore", "pipe", "pipe"] });
@@ -169,6 +170,7 @@ export class OmniVoicePipeline {
     return new Promise((resolve, reject) => {
       const proc = spawn("pw-play", [
         `--target=${this.config.pipewire.ttsSink}`,
+        "--raw",
         "--format=s16",
         `--rate=${sampleRate}`,
         "--channels=1",

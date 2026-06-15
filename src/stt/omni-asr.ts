@@ -42,6 +42,7 @@ export class OmniASR extends EventEmitter {
     const { spawn } = childProcess;
     this.recorder = spawn("pw-record", [
       `--target=${this.captureSource}`,
+      "--raw",
       "--format=s16",
       `--rate=${this.CAPTURE_RATE}`,
       "--channels=1",

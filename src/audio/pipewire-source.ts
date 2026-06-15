@@ -26,6 +26,7 @@ export class PipeWireSource extends EventEmitter {
 
     this.proc = spawn("pw-record", [
       `--target=${this.target}`,
+      "--raw",
       "--format=s16",
       "--rate=48000",
       "--channels=1",

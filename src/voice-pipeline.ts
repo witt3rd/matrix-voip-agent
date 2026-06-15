@@ -206,6 +206,7 @@ export class VoicePipeline {
     const { spawn } = childProcess;
     this.openaiPwRecord = spawn("pw-record", [
       `--target=${this.config.pipewire.sttCapture}`,
+      "--raw",
       "--format=s16", "--rate=24000", "--channels=1", "--latency=20ms", "-",
     ], { stdio: ["ignore", "pipe", "pipe"] });
 
@@ -686,6 +687,7 @@ export class VoicePipeline {
       let timeout: ReturnType<typeof setTimeout> | null = null;
       const proc = spawn("pw-play", [
         `--target=${this.config.pipewire.ttsSink}`,
+        "--raw",
         "--format=s16",
         `--rate=${this.tts.outputSampleRate}`,
         "--channels=1",
@@ -738,15 +740,48 @@ export class VoicePipeline {
         });
       } else if (proc.stdin) {
         this.currentTtsStream = pcmOrStream;
+        // Pre-roll jitter buffer (NOT full-sentence buffering). The streaming
+        // server delivers PCM in irregular bursts; a zero-buffer pipe underruns
+        // pw-play between chunks (crackle), but buffering the WHOLE sentence
+        // defeats streaming (we'd wait for full synthesis — worse latency than
+        // non-streaming). Instead: accumulate a small head-start (~400ms of
+        // audio) to cushion startup/network jitter, then start playback and
+        // stream the remaining chunks straight through as they arrive. Because
+        // the server generates faster than realtime (~1.6x), once playback
+        // starts the in-flight buffer only grows, so there are no further
+        // underruns. First audio lands ~preroll after the first byte, not after
+        // the whole sentence. Tune via VOXTRAL_PREROLL_MS.
+        const bytesPerSec = this.tts.outputSampleRate * 2; // s16 mono
+        const prerollMs = parseInt(process.env.VOXTRAL_PREROLL_MS || "400", 10);
+        const prerollBytes = Math.floor((bytesPerSec * prerollMs) / 1000);
+        let started = false;
+        let pending: Buffer[] = [];
+        let pendingBytes = 0;
+        const startPlayback = () => {
+          if (started) return;
+          started = true;
+          for (const b of pending) proc.stdin?.write(b);
+          pending = [];
+        };
+        pcmOrStream.on("data", (c: Buffer) => {
+          const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+          if (started) {
+            proc.stdin?.write(buf);
+          } else {
+            pending.push(buf);
+            pendingBytes += buf.length;
+            if (pendingBytes >= prerollBytes) startPlayback();
+          }
+        });
         pcmOrStream.once("error", (err) => {
           proc.stdin?.destroy();
           finish(err instanceof Error ? err : new Error(String(err)));
         });
-        pcmOrStream.once("close", () => {
-          if (!this.running) finish();
+        pcmOrStream.once("end", () => {
+          if (!this.running) { finish(); return; }
+          if (!started) startPlayback(); // sentence shorter than preroll — flush what we have
+          proc.stdin?.end();
         });
-        // Streaming TTS: pipe chunks straight into pw-play stdin as they arrive
-        pcmOrStream.pipe(proc.stdin);
       }
     });
   }
@@ -821,14 +856,23 @@ export class VoicePipeline {
     // Save transcript before cleanup
     this.saveTranscript();
 
-    // Stop STT
+    // Stop STT — guard against backend method differences. OmniASR/MacASR
+    // expose stop(); OpenAIRealtimeSTT exposes disconnect(). An unguarded
+    // call here (the old `(this.stt as OpenAIRealtimeSTT).disconnect()`)
+    // throws on the Omni backend, which aborts the rest of hangup cleanup and
+    // leaves the call session occupying the only concurrency slot → every
+    // subsequent call gets "user busy" until restart. Never let STT teardown
+    // crash the cleanup path.
     if (this.stt) {
-      if (this.stt instanceof WhisperLocalSTT) {
-        this.stt.stop();
-      } else if (this.stt instanceof MacASR) {
-        this.stt.stop();
-      } else {
-        (this.stt as OpenAIRealtimeSTT).disconnect();
+      try {
+        const stt = this.stt as unknown as { stop?: () => void; disconnect?: () => void };
+        if (typeof stt.stop === "function") {
+          stt.stop();
+        } else if (typeof stt.disconnect === "function") {
+          stt.disconnect();
+        }
+      } catch (err) {
+        logger.warn(TAG, `STT teardown error (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
       }
       this.stt = null;
     }

@@ -16,3 +16,4 @@ secrets/
 
 # Voice reference blobs
 *.b64
+agent.log
